@@ -437,3 +437,127 @@ build's own AUDIT.md flagged as unverified ("not verified in a real
 browser"). Remaining honest limitation: the graph still needs the
 jsdelivr CDN at view time (evidence table is the offline fallback);
 the report was verified at 1280×900 desktop viewport only.
+
+---
+
+## Audit — Sunday 2026-11-29 (v1.2.1 → v1.2.2, deepening round)
+
+Auditor: Lluna. Target: llunascope v1.2.1 — Saturday's verdict was already
+final, so this round is extra deepening (new adversarial/perf cases), per
+the audit scheme. Baseline first: fresh clone of remote 25568b3 →
+143/143 green.
+
+### Finding (1, real): control characters broke `--format dot`
+
+`_dot_label()` escaped backslash and quote but passed every other byte
+through, so a domain/seed carrying a control character produced a raw
+newline/tab inside a DOT double-quoted label — the label spans physical
+lines and Graphviz rejects the file (probe: 3 lines with unbalanced
+quotes). Reachability: `root_domain()` passed control characters
+straight through, so the vector arrives via a CertSpotter `dns_names`
+entry containing one (JSON strings can carry `\n`), via `--seed` input,
+or via any hand-built `Edge` through the library. `to_mermaid` was
+already safe (it flattens `\n`/`\r`); tree/HTML/JSON outputs were safe
+(`_term_safe` / escaping / `json.dumps`).
+
+Fix, two layers (same defence-in-depth pattern as the earlier
+sanitizer rounds):
+
+- `llunascope/render.py`: `_dot_label()` now maps real `\n`/`\r`/`\t`
+  to their backslash escapes (DOT renders `\n` as a line break, so the
+  intent is preserved) and strips any other C0 control.
+- `llunascope/normalize.py`: `root_domain()` rejects any host
+  containing a C0 control outright (returns `""`) — a DNS label can
+  never contain one. This closes the class at the single entry point
+  for every hostname (CT SANs, CertSpotter names, `--seed` input)
+  before any renderer sees it.
+
+Regression tests (+2): `test_dot_escapes_control_chars` (every DOT
+line keeps balanced quotes after stripping `\"`, escapes present, no
+raw ESC) and `test_control_chars_rejected` in `test_normalize.py`
+(`\n`/`\r`/`\t`/ESC/DEL all rejected, normal hosts unaffected).
+
+### Finding (2, real-ish): long tokens could overflow the report at phone width
+
+Saturday verified the report at 1280×900 desktop only. At ~390px the
+one plausible overflow vector is a long unbroken token: automatic table
+layout grows the evidence `<table>` past its container to fit the
+longest token (`width:100%` is a minimum for tables, not a maximum),
+and a long domain in the `<h1>` or the details panel has nowhere to
+break. The toolbar already wraps (`flex-wrap`), so it was not the
+risk. Fix: `overflow-wrap:anywhere` on `h1`, `#details`, and `th,td`
+— long tokens break instead of overflowing; normal content lays out
+exactly as before. Regression test asserts the three rules are present
+in the template.
+
+Honest caveat: this was verified by CSS reasoning + the rule
+assertion, NOT by observing a real phone viewport — see "Blocked"
+below. The rule is the standard fix for this exact failure mode, and
+the change is confined to wrapping behaviour.
+
+### Measured: interactive graph at max scale (500 nodes / 999 edges)
+
+`to_html` itself is cheap at the pivot cap: 0.01 s, 450 KiB. The real
+Cytoscape.js 3.30.4 (same version the report loads from the CDN) was
+run headless in Node over the exact report payload: init 63 ms,
+**cose layout 8.1 s**, all 501 nodes placed with finite coordinates,
+search over labels 1 ms. The 8 s is layout settling, not a freeze —
+cose is iterative and renders progressively — and it only bites at the
+500-node cap; small graphs settle instantly (verified in a real
+browser Saturday). Recorded as a measured characteristic, not a defect:
+the layout switcher already offers faster layouts, and changing the
+default on a headless measurement alone would be a behaviour change
+without user input.
+
+### Verified clean (no change needed)
+
+- **Watch diff with evidence items missing `signal`/`detail` keys:**
+  `_check_shape` tolerates them and `diff_snapshots` /
+  `format_watch_report` use `.get()` throughout — no crash, diff
+  reports the new domain normally.
+- **Every seed also a target:** no dangling edge in the graph payload
+  (a seed that is itself a target becomes a normal domain node and its
+  hop-1 edges point at the node, not at the SEED meta-node). Cosmetic
+  only: the SEED details panel then lists an empty seed list.
+- **CLI `--seed` with an IPv6 literal / junk:** clean `rc 2` ("no valid
+  domains") via the `root_domain` boundary, unchanged by this round.
+
+### Blocked: real-browser re-check this round
+
+The delegated real-browser verification could not run at all — not a
+finding about the reports, a delivery failure:
+
+- The local server (`http://127.0.0.1:8901/…`) is rejected by the
+  browser tool (`invalid_request` on every loopback/private address;
+  the browser runs in a remote Secure VM, so 127.0.0.1 would not be
+  this machine's server anyway).
+- The fallback public URLs (Muse built-in storage) hit the browser's
+  organization policy block ("This page is blocked — Your
+  organization doesn't allow you to view this site") on the muse.ai
+  domain; nothing rendered or downloaded.
+- A Vercel deployment of the two reports was considered as the next
+  route but not pursued: it would create a persistent project in the
+  user's Vercel account for a temporary audit artifact, which is
+  beyond what this audit round should decide on its own.
+
+So the big-graph render time in a real browser and the phone-viewport
+overflow check remain **unobserved this round** (the layout math was
+measured headless instead, and the overflow fix rests on the CSS rule
++ assertion). If either needs eyes-on confirmation, the reports can be
+opened from `~/workspace/goals/tiga-repo-github-per-minggu/hidden_files/audit-2026-11-29-{big,small}.html`
+in a browser on this machine, or hosted on an allowed domain.
+
+### Result
+
+Suite 143 → **146 tests, all green** (local + fresh clone, see below).
+Version 1.2.1 → **1.2.2**.
+
+### Verdict
+
+v1.2.2 solid. The DOT output can no longer be broken by hostile
+hostname bytes, and the report cannot overflow horizontally on a long
+domain at phone width. Remaining honest limitations: the graph still
+needs the jsdelivr CDN at view time (evidence table is the offline
+fallback); cose takes ~8 s to settle at the 500-node cap; the
+big-graph render and the phone viewport were not observed in a real
+browser this round (delivery blocked, see above).

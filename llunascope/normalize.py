@@ -78,6 +78,13 @@ def root_domain(host: str) -> str:
     # Skip non-DNS SAN entries (IPs, emails, URIs).
     if not host or " " in host or "@" in host or "/" in host:
         return ""
+    # A DNS label can never contain a control character. Reject them
+    # here, at the single entry point for every hostname (CT SANs,
+    # CertSpotter names, --seed input): a control char that survives
+    # into a renderer breaks DOT syntax outright (raw newline inside a
+    # quoted label) and is a terminal-injection vector everywhere else.
+    if re.search(r"[\x00-\x1f\x7f]", host):
+        return ""
     if re.fullmatch(r"[0-9a-f:.]+", host) and (":" in host or host.replace(".", "").isdigit()):
         return ""  # IP literal
     labels = host.split(".")

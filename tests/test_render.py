@@ -102,6 +102,22 @@ class TestFormats(unittest.TestCase):
         stripped = seed_line.replace(chr(92) + '"', "")
         self.assertEqual(stripped.count('"') % 2, 0)
 
+    def test_dot_escapes_control_chars(self):
+        # Audit Sun 2026-11-29: a raw newline/tab inside a DOT quoted
+        # label breaks Graphviz syntax (the label spans physical lines,
+        # leaving unbalanced quotes on each line). Controls must become
+        # backslash escapes (DOT renders \n as a line break) or be
+        # stripped — never emitted raw.
+        evil = 'evil\nseed\t"q\r\nx\x1b'
+        d = render.to_dot(evil, [_edge("a\nb.com", "seed.com")])
+        for ln in d.splitlines():
+            # Backslash-escaped quotes don't terminate the label.
+            stripped = ln.replace(chr(92) + '"', "")
+            self.assertEqual(stripped.count('"') % 2, 0,
+                             f"unbalanced quotes in DOT line: {ln!r}")
+        self.assertIn("evil\\nseed\\t\\" + '"q\\r\\nx', d)
+        self.assertNotIn("\x1b", d)
+
     def test_json_parses(self):
         j = render.to_json("yahoo.com", "Yahoo", self.edges,
                            {"yahoo.com", "aol.com"}, {})
@@ -199,6 +215,21 @@ class TestHtmlGraph(unittest.TestCase):
         for token in ("layout-select", "conf-slider", "search",
                       "fit-btn", "reset-btn", "details", "id=\"cy\""):
             self.assertIn(token, self.html)
+
+    def test_long_tokens_can_wrap(self):
+        # Audit Sun 2026-11-29: at phone width (~390px) a long unbroken
+        # domain in the evidence table, the details panel or the <h1>
+        # forced horizontal overflow — automatic table layout grows the
+        # table past its container to fit the longest token, and block
+        # text has nowhere to break. overflow-wrap:anywhere on all three
+        # lets long tokens break instead of overflowing.
+        for rule in ("h1 { color:#e6edf3; overflow-wrap:anywhere; }",
+                     "#details { background:#0d1117; border:1px solid #30363d; "
+                     "border-radius:6px; padding:0.8rem 1rem; margin-top:0.8rem; "
+                     "font-size:0.9rem; min-height:2.6rem; overflow-wrap:anywhere; }",
+                     "th,td { border:1px solid #30363d; padding:0.5rem 0.7rem; "
+                     "text-align:left; font-size:0.9rem; overflow-wrap:anywhere; }"):
+            self.assertIn(rule, self.html)
 
     def test_hostile_labels_cannot_break_json_block(self):
         evil = 'x</script><script>alert(1)</script>'

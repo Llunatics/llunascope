@@ -65,6 +65,18 @@ class TestRootDomain(unittest.TestCase):
     def test_single_label(self):
         self.assertEqual(root_domain("localhost"), "")
 
+    def test_control_chars_rejected(self):
+        # Audit Sun 2026-11-29: a hostname carrying a control char used
+        # to pass straight through into renderers — a raw newline inside
+        # a DOT quoted label breaks Graphviz syntax, and raw ESC bytes
+        # are a terminal-injection vector. DNS labels can never contain
+        # C0 controls, so the boundary rejects them outright.
+        self.assertEqual(root_domain("a\nb.com"), "")
+        self.assertEqual(root_domain("a\rb.com"), "")
+        self.assertEqual(root_domain("a\tb.com"), "")
+        self.assertEqual(root_domain("a\x1bb.com"), "")
+        self.assertEqual(root_domain("a\x7fb.com"), "")
+
 
 class TestIsSubdomainOf(unittest.TestCase):
     def test_true(self):

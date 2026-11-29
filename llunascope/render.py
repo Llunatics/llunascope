@@ -165,9 +165,23 @@ def re_sub(s: str) -> str:
     return s or "node"
 
 
+_DOT_CTRL = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def _dot_label(s: str) -> str:
-    """Escape a string for a DOT double-quoted label."""
-    return s.replace("\\", "\\\\").replace('"', '\\"')
+    """Escape a string for a DOT double-quoted label.
+
+    Backslash and quote are DOT-escaped. A raw newline/CR/tab inside a
+    quoted label breaks DOT syntax (the label spans physical lines, so
+    Graphviz rejects the file), so real controls become their backslash
+    escapes — DOT renders ``\\n`` as a line break, which preserves the
+    intent. Any other C0 control is stripped outright: a domain label
+    can never legitimately contain one, and raw ESC bytes in output are
+    a terminal-injection vector in their own right.
+    """
+    s = s.replace("\\", "\\\\").replace('"', '\\"')
+    s = s.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return _DOT_CTRL.sub("", s)
 
 
 def to_dot(seed_label: str, edges: list[Edge]) -> str:
@@ -269,7 +283,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
 <style>
   body { background:#0d1117; color:#c9d1d9; font-family:system-ui,sans-serif; margin:0; padding:2rem; }
-  h1 { color:#e6edf3; } h1 .moon { color:#a371f7; }
+  h1 { color:#e6edf3; overflow-wrap:anywhere; } h1 .moon { color:#a371f7; }
   .tag { color:#8b949e; font-style:italic; margin-top:-0.8rem; }
   #cy-wrap { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:1rem; }
   #cy { height:560px; width:100%; background:#0d1117; border:1px solid #30363d; border-radius:6px; }
@@ -279,7 +293,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   #toolbar button { background:#21262d; color:#e6edf3; border:1px solid #30363d; border-radius:6px; padding:0.3rem 0.8rem; cursor:pointer; }
   #toolbar button:hover { background:#30363d; }
   #counts { color:#8b949e; }
-  #details { background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:0.8rem 1rem; margin-top:0.8rem; font-size:0.9rem; min-height:2.6rem; }
+  #details { background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:0.8rem 1rem; margin-top:0.8rem; font-size:0.9rem; min-height:2.6rem; overflow-wrap:anywhere; }
   #details h3 { margin:0 0 0.4rem; color:#e6edf3; font-size:1rem; }
   #details .muted { color:#8b949e; }
   #details ul { margin:0.3rem 0 0; padding-left:1.2rem; }
@@ -288,7 +302,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .legend b { font-weight:600; }
   .legend .hi { color:#3fb950; } .legend .mid { color:#d29922; } .legend .lo { color:#f85149; } .legend .seed { color:#a371f7; }
   table { border-collapse:collapse; width:100%; margin-top:1.5rem; }
-  th,td { border:1px solid #30363d; padding:0.5rem 0.7rem; text-align:left; font-size:0.9rem; }
+  th,td { border:1px solid #30363d; padding:0.5rem 0.7rem; text-align:left; font-size:0.9rem; overflow-wrap:anywhere; }
   th { background:#161b22; color:#e6edf3; }
   .conf { font-weight:bold; color:#7ee787; }
   .foot { color:#8b949e; font-size:0.8rem; margin-top:2rem; }
