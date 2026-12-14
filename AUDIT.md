@@ -561,3 +561,49 @@ needs the jsdelivr CDN at view time (evidence table is the offline
 fallback); cose takes ~8 s to settle at the 500-node cap; the
 big-graph render and the phone viewport were not observed in a real
 browser this round (delivery blocked, see above).
+
+## v1.3.0 — SAN-fingerprint cert identity (2026-12-14)
+
+The M&A radar matched certificates by crt.sh id. CertSpotter certs carry
+no id, so `pivot()` never recorded them in `cert_map` and any convergence
+visible only through CertSpotter was invisible to snapshots and radar —
+the strongest signal had a source-shaped blind spot.
+
+### What changed
+
+- `pivot.san_fingerprint(san_roots)`: `san:` + first 32 hex of SHA-256
+  over the sorted, normalized SAN root set. Source-independent identity;
+  empty set → no identity. It identifies a SAN *root set*, not a unique
+  certificate — a renewal with identical roots shares the fingerprint,
+  which is the desired semantics for convergence (the span is the signal).
+- `pivot()` records **every** cert in `cert_map` under its fingerprint,
+  crt.sh and CertSpotter alike. SAN-overlap evidence for an id-less cert
+  now names its fingerprint instead of nothing.
+- `watch._shared_certs` canonicalizes both snapshots to fingerprints
+  recomputed from the stored roots, so pre-v1.3.0 snapshots (keyed by
+  crt.sh id) match new ones and old baselines still suppress known
+  convergence. Matching is exact-set: a subset sighting does not match
+  (both sources return the full SAN list, so sets agree in practice).
+  Legacy snapshots sharing a crt.sh id with differing stored root sets
+  still match on that id, roots unioned, keyed by the union fingerprint.
+  Snapshot shape is unchanged, so `format_version` stays 1.
+- Side effect: the identity printed in radar reports is now recomputed
+  from roots, so a hostile hand-edited cert key never reaches the
+  terminal at all (previously it was printed, `_term_safe`-stripped).
+
+### Honest limitations
+
+- CertSpotter certs seen by runs **before** v1.3.0 were never stored;
+  old snapshots cannot retroactively gain them. The fix is forward-only.
+- Fingerprint equality is root-set equality: two distinct certs whose
+  SANs reduce to the same roots (different subdomains) are one identity.
+  For org-span detection that is correct; it would be wrong for
+  per-certificate forensics, which radar does not claim to do.
+
+### Result
+
+Suite 146 → **157 tests, all green** (fingerprint stability, id-less cert
+recording, cross-source and cross-format radar matching, old-baseline
+suppression, exact-set non-matching, legacy partial-roots match).
+Cross-format CLI smoke: old-format snapshot vs fingerprint snapshot →
+NEW convergence, exit 10. Version 1.2.2 → **1.3.0**.

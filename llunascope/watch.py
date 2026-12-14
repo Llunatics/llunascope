@@ -13,6 +13,13 @@ both orgs' domains, or an ASN hosting domains from both orgs. A shared cert
 or ASN that was already shared in the baseline is not news. Without a
 baseline every shared cert/ASN is reported (the baseline is empty).
 
+Certificates are matched by SAN fingerprint (a stable hash of the SAN
+root set, see pivot.san_fingerprint), not by source id: crt.sh ids and
+CertSpotter's id-less certs live in different namespaces, and keying on
+them made CertSpotter-sourced convergence invisible. The fingerprint is
+recomputed from the stored roots at compare time, so snapshots written
+before fingerprints existed (keyed by crt.sh id) still match new ones.
+
 Everything here is offline and deterministic: diffing is order-insensitive,
 snapshots are plain JSON, and a failed load/save never corrupts the previous
 snapshot (saves are atomic renames; a failed fetch never touches state).
@@ -28,6 +35,7 @@ from pathlib import Path
 
 from . import __version__
 from .normalize import normalize_company
+from .pivot import san_fingerprint
 from .render import _term_safe
 
 WATCH_EXIT_ALERT = 10
@@ -79,7 +87,10 @@ def snapshot_from_result(company: str, seeds: list[str], result) -> dict:
       tool, format_version, version, company, seeds, created_at (UTC ISO),
       nodes (sorted root domains), edges (sorted, with evidence),
       org_identities (domain -> Subject.O), asn_by_node (domain -> ASN),
-      certs (cert_id -> sorted SAN root domains; crt.sh certs only).
+      certs (SAN fingerprint -> sorted SAN root domains; certs from
+      every CT source). Pre-fingerprint snapshots keyed certs by crt.sh
+      id instead; the shape is identical and radar canonicalizes both
+      to fingerprints, so format_version stays 1.
     """
     return {
         "tool": "llunascope",
@@ -326,16 +337,64 @@ class RadarResult:
         return bool(self.new_shared_certs or self.new_shared_asns)
 
 
+def _cert_index(certs: dict) -> dict[str, set[str]]:
+    """Canonical cert identity -> SAN root set, for one snapshot.
+
+    Identity is the SAN fingerprint recomputed from the stored roots,
+    whatever key the snapshot used (fingerprint for current snapshots,
+    crt.sh id for older ones) — so the same cert matches across
+    sources and snapshot generations. Entries with no roots have no
+    fingerprint and can never span two orgs; they are dropped.
+    """
+    index: dict[str, set[str]] = {}
+    for roots in (certs or {}).values():
+        root_set = {str(r).strip().lower().rstrip(".")
+                    for r in roots if str(r).strip()}
+        fp = san_fingerprint(root_set)
+        if fp:
+            index.setdefault(fp, set()).update(root_set)
+    return index
+
+
 def _shared_certs(snap_a: dict, snap_b: dict) -> dict[str, SharedCert]:
-    """Certs whose SAN set spans both orgs' node sets, keyed by cert id."""
+    """Certs whose SAN set spans both orgs' node sets, keyed by identity.
+
+    Two sightings are the same cert when their SAN root sets fingerprint
+    identically (exact set match — a subset sighting from a source that
+    truncated the SAN list does not match; both crt.sh and CertSpotter
+    return the full list, so in practice the sets agree). Legacy
+    snapshots keyed by crt.sh id additionally match on that id when the
+    stored root sets differ between the two files (e.g. one side
+    recorded a partial merge): same id, same cert, roots unioned.
+    """
     nodes_a, nodes_b = set(snap_a.get("nodes", [])), set(snap_b.get("nodes", []))
     certs_a, certs_b = snap_a.get("certs", {}), snap_b.get("certs", {})
-    out: dict[str, SharedCert] = {}
+    index_a, index_b = _cert_index(certs_a), _cert_index(certs_b)
+
+    # identity -> union of SAN roots across both sightings
+    matched: dict[str, set[str]] = {}
+    for fp in sorted(set(index_a) & set(index_b)):
+        matched[fp] = index_a[fp] | index_b[fp]
     for cid in sorted(set(certs_a) & set(certs_b)):
-        roots_a = sorted(set(certs_a[cid]) & nodes_a)
-        roots_b = sorted(set(certs_b[cid]) & nodes_b)
+        if cid.startswith("san:"):
+            continue  # fingerprint key: already matched above, or no match
+        roots = ({str(r).strip().lower().rstrip(".")
+                  for r in certs_a[cid] if str(r).strip()}
+                 | {str(r).strip().lower().rstrip(".")
+                    for r in certs_b[cid] if str(r).strip()})
+        fp = san_fingerprint(roots)
+        if fp and fp not in matched:
+            # Same legacy id, root sets that did not fingerprint-match.
+            # Key by the union fingerprint so a baseline recorded either
+            # way still suppresses it.
+            matched[fp] = roots
+
+    out: dict[str, SharedCert] = {}
+    for identity in sorted(matched):
+        roots_a = sorted(matched[identity] & nodes_a)
+        roots_b = sorted(matched[identity] & nodes_b)
         if roots_a and roots_b:
-            out[cid] = SharedCert(cid, roots_a, roots_b)
+            out[identity] = SharedCert(identity, roots_a, roots_b)
     return out
 
 

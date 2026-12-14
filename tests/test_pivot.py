@@ -77,6 +77,45 @@ class TestSanOverlap(PivotTestBase):
         self.assertEqual(res.edges, [])
 
 
+class TestSanFingerprint(unittest.TestCase):
+    def test_stable_across_order_case_and_dupes(self):
+        fp = pivot.san_fingerprint({"acme.com", "globex.com"})
+        self.assertTrue(fp.startswith("san:"))
+        self.assertEqual(fp, pivot.san_fingerprint(
+            ["GLOBEX.com.", "acme.com", "acme.com"]))
+
+    def test_distinct_sets_distinct_fingerprints(self):
+        self.assertNotEqual(
+            pivot.san_fingerprint({"acme.com", "globex.com"}),
+            pivot.san_fingerprint({"acme.com", "globex.com", "extra.com"}))
+
+    def test_empty_set_has_no_identity(self):
+        self.assertEqual(pivot.san_fingerprint(set()), "")
+        self.assertEqual(pivot.san_fingerprint(["", "  "]), "")
+
+
+class TestCertRegistry(PivotTestBase):
+    def test_certspotter_cert_is_recorded_by_fingerprint(self):
+        # CertSpotter certs have no id; they used to be dropped from
+        # cert_map, blinding watch snapshots and the M&A radar.
+        certs = {"seed.com": [_cert("", {"seed.com", "child.com"})]}
+        res = self.run_pivot(["seed.com"], certs)
+        fp = pivot.san_fingerprint({"seed.com", "child.com"})
+        self.assertEqual(res.cert_map.get(fp), {"seed.com", "child.com"})
+
+    def test_same_san_set_from_both_sources_is_one_entry(self):
+        certs = {"seed.com": [_cert("999", {"seed.com", "child.com"}),
+                              _cert("", {"child.com", "seed.com"})]}
+        res = self.run_pivot(["seed.com"], certs)
+        self.assertEqual(len(res.cert_map), 1)
+
+    def test_idless_cert_evidence_names_fingerprint(self):
+        certs = {"seed.com": [_cert("", {"seed.com", "child.com"})]}
+        res = self.run_pivot(["seed.com"], certs)
+        detail = res.edges[0].evidences[0].detail
+        self.assertIn("san:", detail)
+
+
 class TestBounds(PivotTestBase):
     def test_chain_terminates_at_max_hops(self):
         # a->b->c->d->e->f chain; must terminate, never loop.

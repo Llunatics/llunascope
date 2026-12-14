@@ -118,9 +118,9 @@ code. Cron-friendly: `0 * * * * llunascope "Acme" --watch --non-interactive`.
 
 Snapshot format (JSON, `format_version` 1): company, seed domains, UTC
 timestamp, discovered root domains, evidence edges with confidence, Subject.O
-identities, per-domain ASNs, and a cert registry (cert id → SAN root domains,
-crt.sh certs only). Snapshots are per-company — a snapshot recorded for
-another company is refused rather than diffed.
+identities, per-domain ASNs, and a cert registry (SAN fingerprint → SAN root
+domains, certs from every CT source). Snapshots are per-company — a snapshot
+recorded for another company is refused rather than diffed.
 
 ### M&A radar
 
@@ -129,6 +129,13 @@ signal. A TLS certificate whose SAN set spans both orgs' domains, or an ASN
 hosting domains from both orgs, counts as convergence. Only convergence that
 is new since the baseline is reported; without a baseline, everything shared
 is reported.
+
+Certificates are matched by **SAN fingerprint** — a stable hash of the SAN
+root set — not by source id. crt.sh ids and CertSpotter's id-less certs live
+in different namespaces, so id-keyed matching was blind to any convergence
+only CertSpotter saw. The fingerprint is recomputed from the stored roots at
+compare time, so snapshots written before v1.3.0 (keyed by crt.sh id) still
+match new ones, and an old baseline still suppresses known convergence.
 
 ```bash
 llunascope --radar acme.json globex.json
@@ -190,7 +197,7 @@ only public APIs (crt.sh, RIPE Stat, Wikidata, SEC EDGAR, RDAP) are queried.
 
 | Command | What it does |
 |---|---|
-| `python3 -m unittest discover -s tests` | 146 offline unit tests: scoring math, name/domain normalization, seed resolution, pivot-engine signal logic (network mocked), CLI plumbing, all output formats incl. injection-escaping and the interactive HTML graph payload, watch-mode snapshots/diffing, M&A radar |
+| `python3 -m unittest discover -s tests` | 157 offline unit tests: scoring math, name/domain normalization, seed resolution, pivot-engine signal logic (network mocked), CLI plumbing, all output formats incl. injection-escaping and the interactive HTML graph payload, watch-mode snapshots/diffing, M&A radar |
 | `python3 -c "import sys; sys.path.insert(0,'tests'); import doh_shim; ..."` | run live tests on networks where port-53 DNS is intercepted |
 
 `tests/doh_shim.py` is a test-only DNS-over-HTTPS shim for such networks —

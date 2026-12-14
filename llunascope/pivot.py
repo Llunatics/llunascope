@@ -13,6 +13,7 @@ Expansion is bounded: max 3 hops, visited-set, max 500 nodes. Loops impossible.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import re
 import shutil
@@ -57,12 +58,39 @@ DV_ISSUERS = ("let's encrypt", "letsencrypt", "zerossl", "google trust services"
 MAX_PIVOT_PREFIX_V4 = 2 ** 16  # /16
 
 
+def san_fingerprint(san_roots) -> str:
+    """Stable identity for a certificate, derived from its SAN root set.
+
+    crt.sh certs carry an id; CertSpotter certs do not, so keying the
+    cert registry by source id made CertSpotter-only certs invisible to
+    watch snapshots and the M&A radar. A fingerprint over the sorted,
+    normalized SAN root set is source-independent: the same cert seen
+    via crt.sh, via CertSpotter, or in an old snapshot (roots stored,
+    id in crt.sh's namespace) yields the same identity. Returns "" for
+    an empty root set — no SANs, no identity.
+
+    Note this identifies a SAN *root set*, not a unique certificate:
+    a renewal with identical roots shares the fingerprint. For
+    convergence detection that is the point — the span is the signal.
+    """
+    roots = sorted({str(r).strip().lower().rstrip(".")
+                    for r in san_roots if str(r).strip()})
+    if not roots:
+        return ""
+    digest = hashlib.sha256("\n".join(roots).encode("utf-8")).hexdigest()
+    return f"san:{digest[:32]}"
+
+
 @dataclass
 class CertInfo:
     cert_id: str
     issuer_o: str
     san_roots: set[str]
     subject_o: str = ""   # filled lazily for OV/EV candidates
+
+    @property
+    def fingerprint(self) -> str:
+        return san_fingerprint(self.san_roots)
 
 
 def _parse_dn_o(dn: str) -> str:
@@ -282,8 +310,9 @@ class PivotResult:
     nodes: set[str] = field(default_factory=set)
     org_identities: dict[str, str] = field(default_factory=dict)  # domain -> Subject.O
     asn_by_node: dict[str, int] = field(default_factory=dict)  # domain -> ASN
-    # cert_id -> SAN root domains (crt.sh certs only; CertSpotter has no id).
-    # Powers watch snapshots and the M&A radar; best-effort, never fatal.
+    # SAN fingerprint -> SAN root domains, for certs from every CT source
+    # (crt.sh and CertSpotter alike; see san_fingerprint). Powers watch
+    # snapshots and the M&A radar; best-effort, never fatal.
     cert_map: dict[str, set[str]] = field(default_factory=dict)
 
 
@@ -340,9 +369,13 @@ def pivot(seed_domains: list[str], verbose_cb=None,
             note(f"  -> O= done")
 
         # Record the cert registry for watch snapshots / M&A radar.
+        # Keyed by SAN fingerprint, not source id, so CertSpotter certs
+        # (no id) are recorded too and match crt.sh sightings of the
+        # same SAN set.
         for cert in certs:
-            if cert.cert_id:
-                result.cert_map.setdefault(cert.cert_id, set()).update(cert.san_roots)
+            fp = cert.fingerprint
+            if fp:
+                result.cert_map.setdefault(fp, set()).update(cert.san_roots)
 
         # Record Subject.O identities for the org-tuple signal.
         for cert in certs:
@@ -368,6 +401,10 @@ def pivot(seed_domains: list[str], verbose_cb=None,
                 detail = f"{len(shared)} shared cert(s) also cover {rd}"
                 if shared[0].cert_id:
                     detail += f" (e.g. serial {shared[0].cert_id[:12]}…)"
+                elif shared[0].fingerprint:
+                    # CertSpotter sighting: no serial, but the SAN
+                    # fingerprint identifies the cert just as well.
+                    detail += f" (e.g. {shared[0].fingerprint[:16]}…)"
                 edge.add("san_overlap", detail)
             if polluted and not any(e.signal == "__san_ceiling__"
                                     for e in edge.evidences):

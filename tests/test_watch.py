@@ -321,7 +321,9 @@ class TestRadar(unittest.TestCase):
         res = watch.detect_convergence(a, b)
         self.assertTrue(res.converged)
         self.assertEqual(len(res.new_shared_certs), 1)
-        self.assertEqual(res.new_shared_certs[0].cert_id, "999")
+        # Identity is the SAN fingerprint, not the crt.sh id key.
+        self.assertEqual(res.new_shared_certs[0].cert_id,
+                         pivot.san_fingerprint({"acme.com", "globex.com"}))
         self.assertEqual(res.new_shared_certs[0].roots_a, ["acme.com"])
         self.assertEqual(res.new_shared_certs[0].roots_b, ["globex.com"])
 
@@ -353,6 +355,65 @@ class TestRadar(unittest.TestCase):
         self.assertEqual(res.total_shared_certs, 1)  # still shared, just old news
         self.assertTrue(res.had_baseline)
 
+    def test_certspotter_sighting_matches_crtsh_sighting(self):
+        # The blind spot this upgrade closes: org A's snapshot recorded
+        # the spanning cert under its crt.sh id, org B's under the SAN
+        # fingerprint (CertSpotter has no id). Same SAN set -> same cert.
+        a, b = self._pair()
+        fp = pivot.san_fingerprint({"acme.com", "globex.com"})
+        a["certs"]["999"] = ["acme.com", "globex.com"]
+        b["certs"][fp] = ["globex.com", "acme.com"]  # order differs too
+        res = watch.detect_convergence(a, b)
+        self.assertTrue(res.converged)
+        self.assertEqual(len(res.new_shared_certs), 1)
+        self.assertEqual(res.new_shared_certs[0].cert_id, fp)
+
+    def test_certspotter_only_both_sides(self):
+        a, b = self._pair()
+        fp = pivot.san_fingerprint({"acme.com", "globex.com"})
+        a["certs"][fp] = ["acme.com", "globex.com"]
+        b["certs"][fp] = ["acme.com", "globex.com"]
+        res = watch.detect_convergence(a, b)
+        self.assertTrue(res.converged)
+        self.assertEqual(res.total_shared_certs, 1)
+
+    def test_baseline_old_format_suppresses_new_format(self):
+        # Baseline recorded pre-fingerprint (crt.sh id keys), current
+        # snapshots fingerprint-keyed: same SAN set is old news, not a
+        # fresh M&A alert.
+        fp = pivot.san_fingerprint({"acme.com", "globex.com"})
+        a, b = self._pair()
+        a["certs"][fp] = ["acme.com", "globex.com"]
+        b["certs"][fp] = ["acme.com", "globex.com"]
+        base_a, base_b = self._pair()
+        base_a["certs"]["999"] = ["acme.com", "globex.com"]
+        base_b["certs"]["999"] = ["acme.com", "globex.com"]
+        res = watch.detect_convergence(a, b, base_a, base_b)
+        self.assertFalse(res.converged)
+        self.assertEqual(res.total_shared_certs, 1)
+
+    def test_different_san_sets_do_not_match(self):
+        # Overlapping but non-identical SAN sets are different certs:
+        # fingerprint matching is exact, never subset.
+        a, b = self._pair()
+        a["certs"]["999"] = ["acme.com", "globex.com", "extra.example"]
+        b["certs"][pivot.san_fingerprint({"acme.com", "globex.com"})] = \
+            ["acme.com", "globex.com"]
+        res = watch.detect_convergence(a, b)
+        self.assertEqual(res.total_shared_certs, 0)
+        self.assertFalse(res.converged)
+
+    def test_legacy_id_match_with_partial_roots(self):
+        # Same crt.sh id in both old snapshots but one side stored a
+        # partial root set: still the same cert, roots unioned.
+        a, b = self._pair()
+        a["certs"]["999"] = ["acme.com", "globex.com"]
+        b["certs"]["999"] = ["globex.com"]
+        res = watch.detect_convergence(a, b)
+        self.assertTrue(res.converged)
+        self.assertEqual(res.new_shared_certs[0].roots_a, ["acme.com"])
+        self.assertEqual(res.new_shared_certs[0].roots_b, ["globex.com"])
+
     def test_baseline_only_one_side_raises(self):
         a, b = self._pair()
         with self.assertRaises(watch.WatchError):
@@ -367,6 +428,8 @@ class TestRadar(unittest.TestCase):
     def test_radar_report_strips_control_chars_from_cert_id(self):
         # Audit Sun 2026-11-22: the shared cert id was printed raw — a
         # hand-edited snapshot could inject escapes into the radar report.
+        # Since SAN fingerprints, the printed identity is recomputed
+        # from the roots, so a hostile key never reaches the report.
         a, b = self._pair()
         evil_id = "999\n\x1b[31mEVIL-CERT"
         a["certs"][evil_id] = ["acme.com", "globex.com"]
@@ -374,8 +437,9 @@ class TestRadar(unittest.TestCase):
         res = watch.detect_convergence(a, b)
         report = watch.format_radar_report(res)
         self.assertNotIn("\x1b", report)
-        self.assertNotIn("\nEVIL-CERT", report)
-        self.assertIn("999", report)
+        self.assertNotIn("EVIL-CERT", report)
+        self.assertIn(pivot.san_fingerprint({"acme.com", "globex.com"}),
+                      report)
 
     def test_same_company_radar_raises(self):
         # Audit Sun 2026-11-22: two snapshots of the same company share
@@ -519,7 +583,8 @@ class TestRadarCli(unittest.TestCase):
             rc, out, _ = self._run(["--radar", str(pa), str(pb)])
             self.assertEqual(rc, 10)
             self.assertIn("NEW convergence", out)
-            self.assertIn("999", out)
+            self.assertIn(
+                pivot.san_fingerprint({"acme.com", "globex.com"}), out)
 
     def test_radar_quiet_rc0(self):
         a = _snap("Acme", ["acme.com"], [])
