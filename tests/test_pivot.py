@@ -93,6 +93,31 @@ class TestSanFingerprint(unittest.TestCase):
         self.assertEqual(pivot.san_fingerprint(set()), "")
         self.assertEqual(pivot.san_fingerprint(["", "  "]), "")
 
+    def test_ascii_fingerprint_value_is_pinned(self):
+        # Normalization changes must not re-key existing ASCII certs:
+        # snapshots and baselines in the wild carry these fingerprints.
+        self.assertEqual(pivot.san_fingerprint({"alpha.com", "beta.com"}),
+                         "san:61bc2f053f30ee574ed55f83e474ae7c")
+
+    def test_newline_in_root_cannot_forge_a_set(self):
+        # Audit 2026-12-15: the newline join let one crafted root hash
+        # like two real ones. Whitespace/control roots are dropped.
+        self.assertNotEqual(
+            pivot.san_fingerprint(["a.com\nb.com"]),
+            pivot.san_fingerprint(["a.com", "b.com"]))
+        self.assertEqual(pivot.san_fingerprint(["a b.com"]), "")
+        self.assertEqual(pivot.san_fingerprint(["a\x1b[31m.com"]), "")
+
+    def test_idn_matches_punycode(self):
+        self.assertEqual(
+            pivot.san_fingerprint({"bücher.de", "beta.com"}),
+            pivot.san_fingerprint({"xn--bcher-kva.de", "beta.com"}))
+
+    def test_non_string_roots_are_ignored(self):
+        self.assertEqual(pivot.san_fingerprint([None]), "")
+        self.assertEqual(pivot.san_fingerprint([None, "alpha.com"]),
+                         pivot.san_fingerprint(["alpha.com"]))
+
 
 class TestCertRegistry(PivotTestBase):
     def test_certspotter_cert_is_recorded_by_fingerprint(self):

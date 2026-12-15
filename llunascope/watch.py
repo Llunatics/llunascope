@@ -35,7 +35,7 @@ from pathlib import Path
 
 from . import __version__
 from .normalize import normalize_company
-from .pivot import san_fingerprint
+from .pivot import normalize_san_roots, san_fingerprint
 from .render import _term_safe
 
 WATCH_EXIT_ALERT = 10
@@ -348,8 +348,7 @@ def _cert_index(certs: dict) -> dict[str, set[str]]:
     """
     index: dict[str, set[str]] = {}
     for roots in (certs or {}).values():
-        root_set = {str(r).strip().lower().rstrip(".")
-                    for r in roots if str(r).strip()}
+        root_set = normalize_san_roots(roots)
         fp = san_fingerprint(root_set)
         if fp:
             index.setdefault(fp, set()).update(root_set)
@@ -367,7 +366,12 @@ def _shared_certs(snap_a: dict, snap_b: dict) -> dict[str, SharedCert]:
     stored root sets differ between the two files (e.g. one side
     recorded a partial merge): same id, same cert, roots unioned.
     """
-    nodes_a, nodes_b = set(snap_a.get("nodes", [])), set(snap_b.get("nodes", []))
+    # Nodes normalize exactly like cert roots: roots were lowercased
+    # here while nodes were compared raw, so a snapshot pair recorded
+    # in uppercase (or with IDN nodes vs punycode SANs) silently
+    # missed convergence it used to catch.
+    nodes_a = normalize_san_roots(snap_a.get("nodes", []))
+    nodes_b = normalize_san_roots(snap_b.get("nodes", []))
     certs_a, certs_b = snap_a.get("certs", {}), snap_b.get("certs", {})
     index_a, index_b = _cert_index(certs_a), _cert_index(certs_b)
 
@@ -378,10 +382,8 @@ def _shared_certs(snap_a: dict, snap_b: dict) -> dict[str, SharedCert]:
     for cid in sorted(set(certs_a) & set(certs_b)):
         if cid.startswith("san:"):
             continue  # fingerprint key: already matched above, or no match
-        roots = ({str(r).strip().lower().rstrip(".")
-                  for r in certs_a[cid] if str(r).strip()}
-                 | {str(r).strip().lower().rstrip(".")
-                    for r in certs_b[cid] if str(r).strip()})
+        roots = (normalize_san_roots(certs_a[cid])
+                 | normalize_san_roots(certs_b[cid]))
         fp = san_fingerprint(roots)
         if fp and fp not in matched:
             # Same legacy id, root sets that did not fingerprint-match.
@@ -402,10 +404,12 @@ def _shared_asns(snap_a: dict, snap_b: dict) -> dict[int, SharedAsn]:
     """ASNs hosting domains from both orgs, keyed by ASN."""
     by_asn_a: dict[int, list[str]] = {}
     for dom, asn in (snap_a.get("asn_by_node") or {}).items():
-        by_asn_a.setdefault(asn, []).append(dom)
+        for norm in normalize_san_roots([dom]):
+            by_asn_a.setdefault(asn, []).append(norm)
     by_asn_b: dict[int, list[str]] = {}
     for dom, asn in (snap_b.get("asn_by_node") or {}).items():
-        by_asn_b.setdefault(asn, []).append(dom)
+        for norm in normalize_san_roots([dom]):
+            by_asn_b.setdefault(asn, []).append(norm)
     out: dict[int, SharedAsn] = {}
     for asn in sorted(set(by_asn_a) & set(by_asn_b)):
         out[asn] = SharedAsn(asn, sorted(by_asn_a[asn]),

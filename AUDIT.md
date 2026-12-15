@@ -607,3 +607,48 @@ recording, cross-source and cross-format radar matching, old-baseline
 suppression, exact-set non-matching, legacy partial-roots match).
 Cross-format CLI smoke: old-format snapshot vs fingerprint snapshot →
 NEW convergence, exit 10. Version 1.2.2 → **1.3.0**.
+
+## Audit 2026-12-15 — v1.3.0 fingerprint normalization (v1.3.1)
+
+Tuesday audit of the v1.3.0 SAN-fingerprint identity. Suite green at
+157 before probing; adversarial probes against the new code found
+three normalization gaps, all in how roots and nodes were canonicalized
+(the fingerprint math itself was sound):
+
+1. **Separator injection.** The fingerprint joins sorted roots with
+   newlines, and roots were only stripped/lowercased — a crafted
+   snapshot root `"a.com\nb.com"` hashed identically to the real set
+   `{"a.com", "b.com"}`. Roots containing whitespace or control
+   characters are now dropped (no DNS name contains either; the loader
+   already allowed arbitrary strings, so this had to be fixed at
+   normalization, not validation).
+2. **Uppercase snapshot regression.** v1.3.0 normalized cert roots but
+   compared snapshot `nodes` raw, so a legacy pair recorded in
+   uppercase — which matched under the old raw-vs-raw comparison —
+   silently missed convergence. Nodes (and `asn_by_node` keys) now go
+   through the same normalizer as roots.
+3. **IDN vs punycode.** `bücher.de` and `xn--bcher-kva.de` produced
+   different fingerprints and never matched as node-vs-SAN. Roots are
+   now IDNA-encoded during normalization. Non-string roots (coerced
+   via `str()` before, so `None` became the root `"none"`) are ignored.
+
+All three are fixed by one shared `pivot.normalize_san_roots()` used by
+`san_fingerprint`, the radar cert index, the legacy-id union, node
+comparison, and ASN keys — previously three inline copies of the
+normalization in watch.py plus a fourth in pivot.py. ASCII fingerprints
+are byte-identical to v1.3.0 (pinned by test), so existing snapshots
+and baselines keep their keys; only IDN certs re-key, and since radar
+recomputes identity from stored roots on both sides, they still match.
+
+Verified: suite 157 → **163 tests, all green** (working tree + fresh
+copy); CLI smoke with an all-uppercase legacy snapshot pair reports the
+shared cert, exit 10. Perf unchanged (20k-cert radar compare ~0.3 s).
+Version 1.3.0 → **1.3.1**.
+
+### Verdict
+
+v1.3.1 solid. The fingerprint identity now canonicalizes every input
+the same way on every side of the comparison. Remaining honest
+limitations unchanged from v1.3.0: exact-set matching (a truncated SAN
+sighting does not match), root-set identity rather than per-certificate
+identity, and no retroactive CertSpotter certs in pre-v1.3.0 snapshots.

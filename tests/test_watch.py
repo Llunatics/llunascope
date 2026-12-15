@@ -335,6 +335,29 @@ class TestRadar(unittest.TestCase):
         self.assertEqual(len(res.new_shared_asns), 1)
         self.assertEqual(res.new_shared_asns[0].asn, 111)
 
+    def test_uppercase_legacy_pair_still_matches(self):
+        # Audit 2026-12-15: v1.3.0 normalized cert roots but compared
+        # nodes raw, so an uppercase snapshot pair that matched before
+        # silently missed convergence. Both sides normalize now.
+        a, b = self._pair()
+        a.update(nodes=["ACME.COM"], certs={"999": ["ACME.COM", "GLOBEX.COM"]})
+        b.update(nodes=["GLOBEX.COM"], certs={"999": ["ACME.COM", "GLOBEX.COM"]})
+        res = watch.detect_convergence(a, b)
+        self.assertEqual(len(res.new_shared_certs), 1)
+        self.assertEqual(res.new_shared_certs[0].roots_a, ["acme.com"])
+        self.assertEqual(res.new_shared_certs[0].roots_b, ["globex.com"])
+
+    def test_idn_node_matches_punycode_sans(self):
+        a, b = self._pair()
+        a.update(nodes=["bücher.de"],
+                 certs={"san:x": ["bücher.de", "globex.com"]})
+        b.update(nodes=["globex.com"],
+                 certs={"san:y": ["xn--bcher-kva.de", "globex.com"]})
+        res = watch.detect_convergence(a, b)
+        self.assertEqual(len(res.new_shared_certs), 1)
+        self.assertEqual(res.new_shared_certs[0].roots_a,
+                         ["xn--bcher-kva.de"])
+
     def test_cert_in_both_maps_but_one_sided_is_not_shared(self):
         a, b = self._pair()
         # Same cert id in both snapshots, but its SANs only touch Acme.

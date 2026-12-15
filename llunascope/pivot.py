@@ -73,12 +73,38 @@ def san_fingerprint(san_roots) -> str:
     a renewal with identical roots shares the fingerprint. For
     convergence detection that is the point — the span is the signal.
     """
-    roots = sorted({str(r).strip().lower().rstrip(".")
-                    for r in san_roots if str(r).strip()})
+    roots = sorted(normalize_san_roots(san_roots))
     if not roots:
         return ""
     digest = hashlib.sha256("\n".join(roots).encode("utf-8")).hexdigest()
     return f"san:{digest[:32]}"
+
+
+def normalize_san_roots(san_roots) -> set[str]:
+    """Canonical form of a SAN root set, shared by fingerprinting and
+    radar matching so every side of a comparison normalizes identically.
+
+    Lowercase, trailing dot stripped, IDN names IDNA-encoded (a snapshot
+    recorded with ``bücher.de`` must match the ``xn--bcher-kva.de`` the
+    CT sources return). Entries that are not strings, are empty, or
+    contain whitespace/control characters are dropped: a root with an
+    embedded newline would otherwise collide in the fingerprint's
+    newline join (``["a.com\\nb.com"]`` hashing like
+    ``["a.com", "b.com"]``), and no real DNS name contains either.
+    """
+    roots: set[str] = set()
+    for r in san_roots or ():
+        if not isinstance(r, str):
+            continue
+        root = r.strip().lower().rstrip(".")
+        if not root or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in root):
+            continue
+        try:
+            root = root.encode("idna").decode("ascii")
+        except UnicodeError:
+            pass  # not IDNA-encodable; keep the literal form
+        roots.add(root)
+    return roots
 
 
 @dataclass
